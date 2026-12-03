@@ -476,6 +476,8 @@ evdev=0
 if [ -n "${FBBROWSER_KEYBOARD_DEV:-}" ]; then
 	export QT_QPA_EVDEV_KEYBOARD_PARAMETERS="$(evdev_path "$FBBROWSER_KEYBOARD_DEV"):grab=1"
 	evdev=1
+else
+	export QT_QPA_EVDEV_KEYBOARD_PARAMETERS="grab=1"
 fi
 if [ -n "${FBBROWSER_MOUSE_DEV:-}" ]; then
 	export QT_QPA_EVDEV_MOUSE_PARAMETERS="$(evdev_path "$FBBROWSER_MOUSE_DEV")"
