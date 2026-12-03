@@ -30,6 +30,7 @@ class MainWindow : public QMainWindow {
   QString optStartupUrl;
   int optWidth = 0;
   int optHeight = 0;
+  QString optUserAgent; // empty = the engine default minus "QtWebEngine/x"
   QString optProxyHost = "";
   int optProxyPort = 0;
   bool adblock = true;
@@ -113,6 +114,9 @@ private:
   bool startupLoaded = false;
   Qt::WindowStates prevState = Qt::WindowNoState;
 
+  QWebEngineView *createTab(QWebEngineView *opener = nullptr,
+                            bool activate = true);
+  void closeTabFromPage(QWebEngineView *view, QWebEngineView *opener);
   void updateLoadIndicator();
   void refreshTabText(QWebEngineView *view);
 

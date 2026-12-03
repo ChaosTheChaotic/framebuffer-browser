@@ -14,6 +14,7 @@
 #include <QKeySequence>
 #include <QNetworkProxy>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
@@ -110,13 +111,25 @@ public:
   using ChooseFn =
       std::function<QStringList(int, const QStringList &, const QStringList &)>;
 
+  // Makes the tab for a window the page opens (window.open, target=_blank)
+  // and returns its page, or nullptr to refuse
+  using CreateFn = std::function<QWebEnginePage *(WebWindowType)>;
+
   VimPage(QWebEngineProfile *profile, QString token,
           std::function<void(const QString &)> onCmd, ChooseFn onChoose,
-          QObject *parent)
+          CreateFn onCreate, QObject *parent)
       : QWebEnginePage(profile, parent), token_(std::move(token)),
-        onCmd_(std::move(onCmd)), onChoose_(std::move(onChoose)) {}
+        onCmd_(std::move(onCmd)), onChoose_(std::move(onChoose)),
+        onCreate_(std::move(onCreate)) {}
 
 protected:
+  // Without this override Qt refuses every window.open() and target=_blank
+  // link. The page that is returned keeps its window.opener link to this one,
+  // which "Sign in with Google" popups need to hand their result back.
+  QWebEnginePage *createWindow(WebWindowType type) override {
+    return onCreate_ ? onCreate_(type) : nullptr;
+  }
+
   QStringList chooseFiles(FileSelectionMode mode, const QStringList &oldFiles,
                           const QStringList &accept) override {
     if (onChoose_)
@@ -138,7 +151,15 @@ private:
   QString token_;
   std::function<void(const QString &)> onCmd_;
   ChooseFn onChoose_;
+  CreateFn onCreate_;
 };
+
+QString cleanedUserAgent(const QString &defaultUa) {
+  static const QRegularExpression tok(QStringLiteral(R"(\s*QtWebEngine/\S+)"));
+  QString ua = defaultUa;
+  ua.remove(tok);
+  return ua.trimmed();
+}
 } // namespace
 
 void MainWindow::installVimKeys() {
@@ -202,8 +223,9 @@ void MainWindow::configureWebView(QWebEngineView *view) {
   view->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, true);
   view->settings()->setAttribute(QWebEngineSettings::PluginsEnabled, true);
   view->settings()->setAttribute(QWebEngineSettings::LocalStorageEnabled, true);
-  view->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows,
-                                 false);
+  view->settings()->setAttribute(
+      QWebEngineSettings::JavascriptCanOpenWindows,
+      true); // popups are handled by VimPage::createWindow
   view->settings()->setAttribute(
       QWebEngineSettings::JavascriptCanAccessClipboard, true);
   view->settings()->setAttribute(
@@ -410,6 +432,27 @@ QStringList MainWindow::chooseFilesInTerminal(int mode,
 }
 
 void MainWindow::addNewTab(const QUrl &url) {
+  QWebEngineView *webView = createTab();
+  if (!url.isEmpty())
+    webView->load(url);
+}
+
+// Closing from window.close(), as the sign-in popups do when they are done
+void MainWindow::closeTabFromPage(QWebEngineView *view,
+                                  QWebEngineView *opener) {
+  if (stackedWidget->indexOf(view) < 0 || stackedWidget->count() < 2)
+    return; // a page must not be able to quit the browser
+  if (view == currentWebView() && opener) {
+    const int oi = stackedWidget->indexOf(opener);
+    if (oi >= 0)
+      tabBar->setCurrentIndex(oi); // back to the page that opened the popup
+  }
+  slotShortcutCloseTab(stackedWidget->indexOf(view));
+}
+
+// Builds a tab and returns it without loading anything. opener is the tab
+// that asked for it (popup), activate = false for background tabs
+QWebEngineView *MainWindow::createTab(QWebEngineView *opener, bool activate) {
   QWebEngineView *webView = new QWebEngineView(stackedWidget);
   VimPage::ChooseFn choose; // empty, the page opens Qts own file dialog
   if (termChooser)
@@ -417,10 +460,15 @@ void MainWindow::addNewTab(const QUrl &url) {
                     const QStringList &accept) {
       return chooseFilesInTerminal(mode, oldFiles, accept);
     };
+  VimPage::CreateFn create =
+      [this, webView](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
+    const bool bg = type == QWebEnginePage::WebBrowserBackgroundTab;
+    return createTab(webView, !bg)->page();
+  };
   webView->setPage(new VimPage(
       profile, vimToken,
       [this, webView](const QString &cmd) { vimCommand(webView, cmd); },
-      std::move(choose), webView));
+      std::move(choose), std::move(create), webView));
   configureWebView(webView);
 
   connect(webView, &QWebEngineView::loadStarted, this,
@@ -429,10 +477,16 @@ void MainWindow::addNewTab(const QUrl &url) {
   connect(webView->page(), &QWebEnginePage::fullScreenRequested, this,
           &MainWindow::fullScreenRequested);
 
+  QPointer<QWebEngineView> op(opener);
+  connect(webView->page(), &QWebEnginePage::windowCloseRequested, this,
+          [this, webView, op] { closeTabFromPage(webView, op.data()); });
+
   int idx = stackedWidget->addWidget(webView);
   tabBar->addTab("New Tab");
-  tabBar->setCurrentIndex(idx);
-  stackedWidget->setCurrentIndex(idx);
+  if (activate) {
+    tabBar->setCurrentIndex(idx);
+    stackedWidget->setCurrentIndex(idx);
+  }
 
   connect(webView, &QWebEngineView::titleChanged, this,
           [this, webView](const QString &) { refreshTabText(webView); });
@@ -468,9 +522,7 @@ void MainWindow::addNewTab(const QUrl &url) {
             }
           });
 
-  if (!url.isEmpty()) {
-    webView->load(url);
-  }
+  return webView;
 }
 
 namespace {
@@ -625,9 +677,11 @@ MainWindow::MainWindow() : QMainWindow() {
   vimToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
   installVimKeys();
 
-  profile->setHttpUserAgent(
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/140.0.0.0 Safari/537.36");
+  // config.json "userAgent" wins; otherwise the engine's own UA without the
+  // QtWebEngine token (see cleanedUserAgent)
+  profile->setHttpUserAgent(optUserAgent.isEmpty()
+                                ? cleanedUserAgent(profile->httpUserAgent())
+                                : optUserAgent);
 
   startupClock.start();
 
@@ -774,6 +828,7 @@ void MainWindow::loadConfig() {
   readOpt(o, "searchUrl",
           optSearchUrl); // e.g. "https://www.google.com/search?q=%s"
   readOpt(o, "tldUpdate", optTldUpdate);
+  readOpt(o, "userAgent", optUserAgent);
   readOpt(o, "fileChooser", optFileChooser);
   readOpt(o, "chooserShell", optChooserShell);
   readOpt(o, "chooserFont", optChooserFont);
