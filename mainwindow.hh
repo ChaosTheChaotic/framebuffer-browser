@@ -7,13 +7,19 @@
 #include <QCloseEvent>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QMainWindow>
+#include <QPointer>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QTabBar>
+#include <QTimer>
+#include <QWebEngineDownloadRequest>
 #include <QWebEngineFullScreenRequest>
 #include <QWebEnginePage>
 #include <QWebEngineProfile>
@@ -40,6 +46,7 @@ class MainWindow : public QMainWindow {
   QString optChooserShell;            // terminal chooser, empty = $SHELL
   QString optChooserFont; // terminal chooser, empty = system fixed font
   int optChooserFontSize = 13;
+  QString optDownloadDir; // empty = the XDG download folder (~/Downloads)
 
 public:
   QTabBar *tabBar;
@@ -119,6 +126,21 @@ private:
   void closeTabFromPage(QWebEngineView *view, QWebEngineView *opener);
   void updateLoadIndicator();
   void refreshTabText(QWebEngineView *view);
+
+  // Downloads: accepted in handleDownload, reported in the strip under the page
+  void handleDownload(QWebEngineDownloadRequest *dl);
+  void showDownloadNote(const QString &text, bool error);
+  void updateDownloadBar();
+  QString downloadFolder() const;
+  QWidget *downloadBar = nullptr; // hidden unless there is something to say
+  QLabel *downloadLabel = nullptr;
+  QProgressBar *downloadProgress = nullptr;
+  QPushButton *downloadButton =
+      nullptr; // "Cancel" while active, else "Dismiss"
+  QTimer *downloadHideTimer = nullptr;
+  QList<QPointer<QWebEngineDownloadRequest>> downloads; // unfinished ones
+  QString downloadNote; // last result, shown once nothing is in flight
+  bool downloadNoteError = false;
 
 protected:
   // void closeEvent(QCloseEvent *) override;

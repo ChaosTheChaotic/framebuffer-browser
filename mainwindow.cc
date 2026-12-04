@@ -8,6 +8,9 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QFontMetrics>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -260,6 +263,7 @@ void MainWindow::fullScreenRequested(QWebEngineFullScreenRequest request) {
     urlBar->show();
     this->setWindowState(prevState);
   }
+  updateDownloadBar(); // hidden while fullscreen, like the url bar
   request.accept();
 }
 
@@ -431,6 +435,176 @@ QStringList MainWindow::chooseFilesInTerminal(int mode,
   return files;
 }
 
+namespace {
+bool downloadActive(const QWebEngineDownloadRequest *d) {
+  return d && (d->state() == QWebEngineDownloadRequest::DownloadRequested ||
+               d->state() == QWebEngineDownloadRequest::DownloadInProgress);
+}
+constexpr int kDownloadNoteMs = 8000; // how long a success message stays
+} // namespace
+
+// Uses "downloadDir" in config.json, else xdg download folder, else home
+// Empty only if nothing writable
+QString MainWindow::downloadFolder() const {
+  QString dir = optDownloadDir.trimmed();
+  if (dir == QLatin1String("~") || dir.startsWith(QLatin1String("~/")))
+    dir = QDir::homePath() + dir.mid(1);
+  if (dir.isEmpty())
+    dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+
+  const auto usable = [](const QString &d) {
+    return !d.isEmpty() && QDir().mkpath(d) && QFileInfo(d).isWritable();
+  };
+  if (usable(dir))
+    return QDir(dir).absolutePath();
+  qWarning() << "Download folder" << dir << "is not usable, trying $HOME";
+  if (usable(QDir::homePath()))
+    return QDir::homePath();
+  return {};
+}
+
+void MainWindow::handleDownload(QWebEngineDownloadRequest *dl) {
+  const QString dir = downloadFolder();
+  if (dir.isEmpty()) {
+    dl->cancel();
+    showDownloadNote(QStringLiteral("Download failed: no writable folder"),
+                     true);
+    return;
+  }
+
+  QString name = QFileInfo(dl->downloadFileName()).fileName(); // no path parts
+  if (name.isEmpty())
+    name = QStringLiteral("download");
+
+  // Dont overwrite
+  const auto taken = [&](const QString &n) {
+    if (QFileInfo::exists(QDir(dir).filePath(n)))
+      return true;
+    for (const auto &o : std::as_const(downloads))
+      if (o && o->downloadDirectory() == dir && o->downloadFileName() == n)
+        return true;
+    return false;
+  };
+  if (taken(name)) {
+    int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0 && name.left(dot).endsWith(QLatin1String(".tar")))
+      dot -= 4; // keep .tar.gz together
+    if (dot <= 0)
+      dot = name.size(); // no extension, or a dotfile
+    const QString base = name.left(dot), ext = name.mid(dot);
+    for (int i = 1; i < 10000; ++i) {
+      const QString cand =
+          QStringLiteral("%1 (%2)%3").arg(base).arg(i).arg(ext);
+      if (!taken(cand)) {
+        name = cand;
+        break;
+      }
+    }
+  }
+
+  dl->setDownloadDirectory(dir);
+  dl->setDownloadFileName(name);
+
+  connect(dl, &QWebEngineDownloadRequest::receivedBytesChanged, this,
+          &MainWindow::updateDownloadBar);
+  connect(dl, &QWebEngineDownloadRequest::totalBytesChanged, this,
+          &MainWindow::updateDownloadBar);
+  connect(dl, &QWebEngineDownloadRequest::stateChanged, this,
+          [this, dl](QWebEngineDownloadRequest::DownloadState s) {
+            const QString path =
+                QDir(dl->downloadDirectory()).filePath(dl->downloadFileName());
+            switch (s) {
+            case QWebEngineDownloadRequest::DownloadCompleted:
+              showDownloadNote(QStringLiteral("Saved: ") + path, false);
+              break;
+            case QWebEngineDownloadRequest::DownloadCancelled:
+              showDownloadNote(QStringLiteral("Download cancelled: ") +
+                                   dl->downloadFileName(),
+                               false);
+              break;
+            case QWebEngineDownloadRequest::DownloadInterrupted:
+              showDownloadNote(
+                  QStringLiteral("Download failed: ") + dl->downloadFileName() +
+                      QStringLiteral(" (") + dl->interruptReasonString() +
+                      QLatin1Char(')'),
+                  true);
+              break;
+            default:
+              updateDownloadBar();
+            }
+          });
+
+  downloads.append(dl);
+  downloadNote.clear(); // a new download replaces the previous result
+  downloadHideTimer->stop();
+  dl->accept();
+  updateDownloadBar();
+}
+
+// A result stays for a few seconds, an error until it is dismissed or the next
+// download starts, because nobody is necessarily looking at the screen
+void MainWindow::showDownloadNote(const QString &text, bool error) {
+  downloadNote = text;
+  downloadNoteError = error;
+  if (error)
+    downloadHideTimer->stop();
+  else
+    downloadHideTimer->start(kDownloadNoteMs);
+  updateDownloadBar();
+}
+
+void MainWindow::updateDownloadBar() {
+  if (!downloadBar)
+    return;
+  downloads.removeIf([](const QPointer<QWebEngineDownloadRequest> &p) {
+    return !downloadActive(p.data());
+  });
+
+  const QFontMetrics fm(downloadLabel->font());
+  const int avail = qMax(200, width() - 260); // leaves room for bar + button
+  const auto setText = [&](const QString &t) {
+    downloadLabel->setText(fm.elidedText(t, Qt::ElideMiddle, avail));
+  };
+
+  if (!downloads.isEmpty()) {
+    downloadHideTimer->stop();
+    const QWebEngineDownloadRequest *d = downloads.last();
+    const auto mb = [](qint64 b) {
+      return QString::number(b / 1048576.0, 'f', 1);
+    };
+    QString t = QStringLiteral("Downloading %1").arg(d->downloadFileName());
+    if (d->totalBytes() > 0)
+      t += QStringLiteral("  %1 / %2 MB")
+               .arg(mb(d->receivedBytes()), mb(d->totalBytes()));
+    else
+      t += QStringLiteral("  %1 MB").arg(mb(d->receivedBytes()));
+    if (downloads.size() > 1)
+      t += QStringLiteral("  (+%1 more)").arg(downloads.size() - 1);
+    setText(t);
+    downloadLabel->setStyleSheet(QString());
+    if (d->totalBytes() > 0) {
+      downloadProgress->setRange(0, 100);
+      downloadProgress->setValue(
+          int(d->receivedBytes() * 100 / d->totalBytes()));
+    } else {
+      downloadProgress->setRange(0, 0); // size unknown, busy indicator
+    }
+    downloadProgress->show();
+    downloadButton->setText(QStringLiteral("Cancel"));
+  } else if (!downloadNote.isEmpty()) {
+    setText(downloadNote);
+    downloadLabel->setStyleSheet(
+        downloadNoteError ? QStringLiteral("color: #e74c3c; font-weight: bold;")
+                          : QString());
+    downloadProgress->hide();
+    downloadButton->setText(QStringLiteral("Dismiss"));
+  } else {
+    downloadBar->hide();
+    return;
+  }
+  downloadBar->setVisible(!urlBar->isHidden()); // not while fullscreen
+}
+
 void MainWindow::addNewTab(const QUrl &url) {
   QWebEngineView *webView = createTab();
   if (!url.isEmpty())
@@ -589,6 +763,9 @@ MainWindow::MainWindow() : QMainWindow() {
   profile = new QWebEngineProfile(QStringLiteral("fbbrowser"), this);
   QWebEngineExtensionManager *extMgr = profile->extensionManager();
 
+  connect(profile, &QWebEngineProfile::downloadRequested, this,
+          &MainWindow::handleDownload);
+
   appSettings = new QSettings(this);
 
   if (!optProxyHost.isEmpty()) {
@@ -636,6 +813,49 @@ MainWindow::MainWindow() : QMainWindow() {
   layout->addWidget(urlBar);
   layout->addWidget(loadBar);
   layout->addWidget(stackedWidget);
+
+  // Download strip: sits under the page, only visible while a download runs or
+  // has something to report (see updateDownloadBar)
+  downloadBar = new QWidget(this);
+  downloadBar->setAttribute(Qt::WA_StyledBackground, true);
+  downloadBar->setObjectName(QStringLiteral("downloadBar"));
+  downloadBar->setStyleSheet(
+      QStringLiteral("#downloadBar { border-top: 1px solid palette(mid); }"));
+  auto *dlLayout = new QHBoxLayout(downloadBar);
+  dlLayout->setContentsMargins(8, 3, 8, 3);
+  downloadLabel = new QLabel(downloadBar);
+  // Ignored: a long file name must never widen the window
+  downloadLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  downloadProgress = new QProgressBar(downloadBar);
+  downloadProgress->setTextVisible(false);
+  downloadProgress->setFixedSize(140, 10);
+  downloadButton = new QPushButton(downloadBar);
+  downloadButton->setFocusPolicy(Qt::NoFocus); // keep keys on the page
+  dlLayout->addWidget(downloadLabel, 1);
+  dlLayout->addWidget(downloadProgress);
+  dlLayout->addWidget(downloadButton);
+  layout->addWidget(downloadBar);
+  downloadBar->hide();
+
+  downloadHideTimer = new QTimer(this);
+  downloadHideTimer->setSingleShot(true);
+  connect(downloadHideTimer, &QTimer::timeout, this, [this] {
+    downloadNote.clear();
+    updateDownloadBar();
+  });
+  connect(downloadButton, &QPushButton::clicked, this, [this] {
+    bool cancelled = false;
+    for (const auto &d : std::as_const(downloads))
+      if (downloadActive(d.data())) {
+        d->cancel();
+        cancelled = true;
+      }
+    if (!cancelled) { // nothing running: this is "Dismiss"
+      downloadNote.clear();
+      downloadHideTimer->stop();
+    }
+    updateDownloadBar();
+  });
 
   // The file chooser terminal covers the whole window by becoming the other
   // page of this stack; the tab logic only ever sees stackedWidget
@@ -833,6 +1053,7 @@ void MainWindow::loadConfig() {
   readOpt(o, "chooserShell", optChooserShell);
   readOpt(o, "chooserFont", optChooserFont);
   readOpt(o, "chooserFontSize", optChooserFontSize);
+  readOpt(o, "downloadDir", optDownloadDir); // default ~/Downloads
 
   if (auto it = o.constFind(QLatin1String("adblockTtlHours"));
       it != o.constEnd()) {
