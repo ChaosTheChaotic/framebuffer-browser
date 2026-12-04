@@ -47,6 +47,9 @@ Extensions (Manifest V3 only; these commands do not start the browser):
                   List installed extensions (name and version)
   --chromium-version
                   Print the Chromium version of the bundled Qt WebEngine
+  --display-scale
+                  Print the UI scale factor that auto-detection picks for the
+                  connected display, and the numbers it is based on
   --remove-extension <name>
                   Remove one, using the name that --list-extensions prints
 
@@ -65,7 +68,12 @@ anything else is searched.
 General (keys in config.json):
   url              "https://..."  start-up URL; a URL given on the command
                                   line wins over this
-  width, height    0              window size in pixels; 0 = full screen
+  width, height    0              window size in scaled units (pixels divided
+                                  by the UI scale); 0 = full screen
+  scale            "auto"         UI scale factor for eglfs/linuxfb. "auto"
+                                  (or 0) derives it from the display's
+                                  resolution and physical size; a number such
+                                  as 2 or 1.5 forces it. See --display-scale
   proxyHost        ""             HTTP proxy hostname; empty = no proxy
   proxyPort        0              HTTP proxy port
   searchUrl        "https://duckduckgo.com/?q=%s"
@@ -141,6 +149,9 @@ Environment:
   QT_QPA_EGLFS_KMS_CONFIG    Your own Qt KMS JSON; stops the launcher generating one
                              (then hwcursor is whatever your JSON says)
   QT_QPA_PLATFORM            If set and backend is 'auto', used as-is (no detection)
+  FBBROWSER_SCALE            UI scale factor, "auto" or a number; wins over
+                             "scale" in config.json. QT_SCALE_FACTOR, if set,
+                             wins over both
   FBBROWSER_POINTER_SPEED    Pointer speed, -1.0 .. 1.0 (0 = unchanged). Scales
                              evdev motion in an LD_PRELOAD shim; applies to
                              eglfs and linuxfb only
@@ -206,6 +217,10 @@ while [ $# -gt 0 ]; do
 			;;
 		--chromium-version)
 			action=chromium
+			shift
+			;;
+		--display-scale)
+			action=scale
 			shift
 			;;
 		-h | --help)
@@ -321,6 +336,7 @@ if [ "$action" != run ]; then
 		remove) remove_extension "$action_arg" ;;
 		list) list_extensions ;;
 		chromium) "$real_bin" --chromium-version ;;
+		scale) "$real_bin" --display-scale ;;
 	esac
 	exit 0
 fi
@@ -557,7 +573,7 @@ if [ "$dry_run" = 1 ]; then
 	printf 'config dir: %s\n' "$config_dir"
 	printf 'extensions: %s\n' "$FBBROWSER_EXTENSIONS_DIR"
 	while IFS= read -r name; do
-		case "$name" in QT_QPA_* | QTWEBENGINE_* | QT_LOGGING_*) printf '%s=%s\n' "$name" "${!name}" ;; esac
+		case "$name" in QT_QPA_* | QTWEBENGINE_* | QT_LOGGING_* | QT_SCALE_* | FBBROWSER_SCALE) printf '%s=%s\n' "$name" "${!name}" ;; esac
 	done < <(env | sed 's/=.*$//' | sort)
 	if [ "$write_kms_json" = 1 ]; then printf 'kms.json:   {"device": "%s", "hwcursor": %s}\n' "$drm_node" "$hwcursor"; fi
 	printf 'command:   '
