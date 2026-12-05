@@ -6,12 +6,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QtGui/6.12.0/QtGui/qpa/qplatformnativeinterface.h>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 #include <cstdio>
 #include <cstring>
 #include <optional>
 #include <qapplication.h>
+#include <qpa/qplatformnativeinterface.h>
 
 // Shut down evdev before qt to not segfault
 static void shutdownEvdevTouch() {

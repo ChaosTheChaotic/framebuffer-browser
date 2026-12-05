@@ -62,6 +62,7 @@
                 "${qt6.qtbase}/include"
                 "${qt6.qtbase}/include/QtWidgets"
                 "${qt6.qtbase}/include/QtGui"
+                "${qt6.qtbase}/include/QtGui/${qt6.qtbase.version}/QtGui"
                 "${qt6.qtbase}/include/QtCore"
                 "${qt6.qtbase}/include/QtNetwork"
                 "${qt6.qtwebengine}/include"
