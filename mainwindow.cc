@@ -808,6 +808,20 @@ MainWindow::MainWindow() : QMainWindow() {
 
   tabBar = new QTabBar(this);
   tabBar->setTabsClosable(true);
+  tabBar->setMovable(true);
+
+  connect(tabBar, &QTabBar::tabMoved, this, [this](int from, int to) {
+    QWidget *w = stackedWidget->widget(from);
+    if (!w)
+      return;
+    // removeWidget does not destroy the widget, insertWidget readds it
+    stackedWidget->removeWidget(w);
+    stackedWidget->insertWidget(to, w);
+    // The current tab may have shifted, realign both stacks
+    stackedWidget->setCurrentIndex(tabBar->currentIndex());
+    if (QWebEngineView *view = currentWebView())
+      urlBar->setText(view->url().toString());
+  });
 
   layout->addWidget(tabBar);
   layout->addWidget(urlBar);
@@ -957,6 +971,8 @@ MainWindow::MainWindow() : QMainWindow() {
 }
 
 MainWindow::~MainWindow() {
+  if (optSessionRestore)
+    saveSession();
   while (stackedWidget->count() > 0) {
     QWidget *w = stackedWidget->widget(0);
     stackedWidget->removeWidget(w);
@@ -975,11 +991,111 @@ void MainWindow::loadUrl(const QUrl &url) {
   }
 }
 
+void MainWindow::saveSession() {
+  if (!appSettings)
+    return;
+
+  QJsonArray tabs;
+  int savedCurrent = 0;
+  for (int i = 0; i < stackedWidget->count(); ++i) {
+    auto *v = qobject_cast<QWebEngineView *>(stackedWidget->widget(i));
+    if (!v)
+      continue;
+    // requestedUrl() survives mid load where url() may still be empty
+    QUrl u = v->page()->requestedUrl();
+    if (u.isEmpty())
+      u = v->url();
+    if (u.isEmpty())
+      u = QUrl(QStringLiteral("about:blank")); // keep the tab count stable
+    if (i == tabBar->currentIndex())
+      savedCurrent = tabs.size();
+    tabs.append(u.toString());
+  }
+
+  appSettings->setValue(
+      QStringLiteral("session/tabs"),
+      QString::fromUtf8(QJsonDocument(tabs).toJson(QJsonDocument::Compact)));
+  appSettings->setValue(QStringLiteral("session/currentIndex"), savedCurrent);
+  appSettings->sync();
+}
+
+bool MainWindow::restoreSession() {
+  if (!appSettings)
+    return false;
+
+  const QByteArray blob =
+      appSettings->value(QStringLiteral("session/tabs")).toString().toUtf8();
+  const QJsonArray tabs = QJsonDocument::fromJson(blob).array();
+
+  QStringList urls;
+  for (const QJsonValue &val : tabs) {
+    if (!val.isString())
+      continue;
+    const QString s = val.toString();
+    if (s.isEmpty())
+      continue;
+    const QUrl u(s);
+    if (!u.isValid() || u.scheme().isEmpty())
+      continue;
+    urls << s;
+  }
+  if (urls.isEmpty())
+    return false;
+
+  const int savedIdx = qBound(
+      0, appSettings->value(QStringLiteral("session/currentIndex"), 0).toInt(),
+      urls.size() - 1);
+
+  // The constructor already created an empty first tab, so reuse it
+  QWebEngineView *first = currentWebView();
+  if (!first)
+    return false;
+
+  for (int i = 0; i < urls.size(); ++i) {
+    QWebEngineView *v = (i == 0) ? first : createTab(nullptr, false);
+    const QUrl u(urls[i]);
+    v->setProperty("envGen", envGen);
+    if (i == savedIdx) {
+      v->load(u); // what the user is looking at: load now
+    } else {
+      v->setProperty("pendingUrl", u); // lazy, load on first activation
+    }
+  }
+
+  if (savedIdx != 0)
+    tabBar->setCurrentIndex(savedIdx);
+
+  // Promote any lazily created tab the first time it is shown
+  connect(tabBar, &QTabBar::currentChanged, this, [this](int i) {
+    auto *v = qobject_cast<QWebEngineView *>(stackedWidget->widget(i));
+    if (!v)
+      return;
+    const QVariant pu = v->property("pendingUrl");
+    if (pu.isValid() && pu.toUrl().isValid()) {
+      v->setProperty("pendingUrl", QVariant()); // load exactly once
+      v->load(pu.toUrl());
+    }
+  });
+
+  return true;
+}
+
 void MainWindow::loadStartupUrl() {
   if (startupLoaded)
     return;
   if (pendingExts > 0 && !extsGaveUp) // capped by a timer
     return;
+
+  if (optSessionRestore && !sessionRestoreTried &&
+      qApp->arguments().size() <= 1) {
+    sessionRestoreTried = true;
+    if (restoreSession()) {
+      startupLoaded = true;
+      return;
+    }
+  }
+  sessionRestoreTried = true;
+
   const QUrl url = omnibox->resolve(optStartupUrl);
   // only hosts that get list derived scriptlets care
   if (!adblockSettled &&
@@ -1054,6 +1170,7 @@ void MainWindow::loadConfig() {
   readOpt(o, "chooserFont", optChooserFont);
   readOpt(o, "chooserFontSize", optChooserFontSize);
   readOpt(o, "downloadDir", optDownloadDir); // default ~/Downloads
+  readOpt(o, "sessionRestore", optSessionRestore);
 
   if (auto it = o.constFind(QLatin1String("adblockTtlHours"));
       it != o.constEnd()) {

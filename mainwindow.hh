@@ -47,6 +47,8 @@ class MainWindow : public QMainWindow {
   QString optChooserFont; // terminal chooser, empty = system fixed font
   int optChooserFontSize = 13;
   QString optDownloadDir; // empty = the XDG download folder (~/Downloads)
+  bool optSessionRestore = true;
+  bool sessionRestoreTried = false;
 
 public:
   QTabBar *tabBar;
@@ -141,6 +143,9 @@ private:
   QList<QPointer<QWebEngineDownloadRequest>> downloads; // unfinished ones
   QString downloadNote; // last result, shown once nothing is in flight
   bool downloadNoteError = false;
+
+  void saveSession();
+  bool restoreSession();
 
 protected:
   // void closeEvent(QCloseEvent *) override;
