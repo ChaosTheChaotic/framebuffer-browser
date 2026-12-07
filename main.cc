@@ -1,4 +1,5 @@
 #include "displayscale.hh"
+#include "idleinhibitor.hh"
 #include "mainwindow.hh"
 #include <QByteArray>
 #include <QDebug>
@@ -138,6 +139,8 @@ int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("framebuffer-browser"));
   app.setOrganizationDomain(QStringLiteral("framebuffer-browser"));
+
+  IdleInhibitor idleInhibitor;
 
   int rc;
   {
