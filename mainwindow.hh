@@ -146,6 +146,7 @@ private:
 
   void saveSession();
   bool restoreSession();
+	QString sessionPath() const;
 
 protected:
   // void closeEvent(QCloseEvent *) override;

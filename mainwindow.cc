@@ -18,6 +18,7 @@
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
@@ -351,15 +352,19 @@ void MainWindow::slotShortcutForward() {
 void MainWindow::slotShortcutCloseTab(int idx) {
   if (idx < 0)
     idx = tabBar->currentIndex();
-  if (idx >= 0 && idx < stackedWidget->count()) {
-    if (stackedWidget->count() > 1) {
-      QWidget *widget = stackedWidget->widget(idx);
-      tabBar->removeTab(idx);
-      widget->deleteLater();
-    } else {
-      close();
-    }
+  if (idx < 0 || idx >= stackedWidget->count())
+    return;
+  if (stackedWidget->count() <= 1) {
+    close();
+    return;
   }
+  QWidget *widget = stackedWidget->widget(idx);
+  if (!widget)
+    return;
+  stackedWidget->removeWidget(widget);
+  tabBar->removeTab(idx);
+  stackedWidget->setCurrentIndex(tabBar->currentIndex());
+  widget->deleteLater();
 }
 
 void MainWindow::slotShortcutCloseCurrentTab() { slotShortcutCloseTab(-1); }
@@ -766,7 +771,7 @@ MainWindow::MainWindow() : QMainWindow() {
   connect(profile, &QWebEngineProfile::downloadRequested, this,
           &MainWindow::handleDownload);
 
-  appSettings = new QSettings(this);
+  // appSettings = new QSettings(this);
 
   if (!optProxyHost.isEmpty()) {
     qDebug() << "Setting proxy to" << optProxyHost << ":" << optProxyPort;
@@ -982,53 +987,79 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::loadUrl(const QUrl &url) {
-  if (!url.isEmpty())
-    startupLoaded = true; // a user navigation beats the startup URL
+  if (url.isEmpty()) {
+    qWarning() << "loadUrl: empty URL ignored";
+    return;
+  }
+  startupLoaded = true; // a user navigation beats the startup URL
   if (stackedWidget->count() == 0) {
     addNewTab(url);
-  } else if (QWebEngineView *view = currentWebView(); view && !url.isEmpty()) {
+  } else if (QWebEngineView *view = currentWebView()) {
     view->load(url);
   }
 }
 
+QString MainWindow::sessionPath() const {
+  if (!profile || profile->persistentStoragePath().isEmpty())
+    return {};
+  return profile->persistentStoragePath() + QStringLiteral("/session.json");
+}
+
 void MainWindow::saveSession() {
-  if (!appSettings)
+  const QString path = sessionPath();
+  if (path.isEmpty())
     return;
 
   QJsonArray tabs;
   int savedCurrent = 0;
+  const int currentIdx = tabBar->currentIndex();
+
   for (int i = 0; i < stackedWidget->count(); ++i) {
     auto *v = qobject_cast<QWebEngineView *>(stackedWidget->widget(i));
     if (!v)
       continue;
-    // requestedUrl() survives mid load where url() may still be empty
-    QUrl u = v->page()->requestedUrl();
+
+    QUrl u;
+    const QVariant pu = v->property("pendingUrl");
+    if (pu.isValid() && pu.toUrl().isValid())
+      u = pu.toUrl();
+    if (u.isEmpty())
+      u = v->page()->requestedUrl();
     if (u.isEmpty())
       u = v->url();
-    if (u.isEmpty())
-      u = QUrl(QStringLiteral("about:blank")); // keep the tab count stable
-    if (i == tabBar->currentIndex())
+    if (u.isEmpty() || u == QUrl("about:blank"))
+      continue;
+
+    if (i == currentIdx)
       savedCurrent = tabs.size();
     tabs.append(u.toString());
   }
+  if (savedCurrent >= tabs.size())
+    savedCurrent = qMax(0, tabs.size() - 1);
 
-  appSettings->setValue(
-      QStringLiteral("session/tabs"),
-      QString::fromUtf8(QJsonDocument(tabs).toJson(QJsonDocument::Compact)));
-  appSettings->setValue(QStringLiteral("session/currentIndex"), savedCurrent);
-  appSettings->sync();
+  QJsonObject root;
+  root.insert("currentIndex", savedCurrent);
+  root.insert("tabs", tabs);
+
+  QSaveFile f(path);
+  if (f.open(QIODevice::WriteOnly)) {
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    f.commit();
+  }
 }
 
 bool MainWindow::restoreSession() {
-  if (!appSettings)
+  const QString path = sessionPath();
+  if (path.isEmpty())
     return false;
-
-  const QByteArray blob =
-      appSettings->value(QStringLiteral("session/tabs")).toString().toUtf8();
-  const QJsonArray tabs = QJsonDocument::fromJson(blob).array();
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly))
+    return false;
+  const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
 
   QStringList urls;
-  for (const QJsonValue &val : tabs) {
+  const QJsonArray tabArray = root.value(QStringLiteral("tabs")).toArray();
+  for (const QJsonValue &val : tabArray) {
     if (!val.isString())
       continue;
     const QString s = val.toString();
@@ -1037,14 +1068,15 @@ bool MainWindow::restoreSession() {
     const QUrl u(s);
     if (!u.isValid() || u.scheme().isEmpty())
       continue;
+    if (u.toString() == QLatin1String("about:blank"))
+      continue;
     urls << s;
   }
   if (urls.isEmpty())
     return false;
 
   const int savedIdx = qBound(
-      0, appSettings->value(QStringLiteral("session/currentIndex"), 0).toInt(),
-      urls.size() - 1);
+      0, root.value(QStringLiteral("currentIndex")).toInt(0), urls.size() - 1);
 
   // The constructor already created an empty first tab, so reuse it
   QWebEngineView *first = currentWebView();
@@ -1096,7 +1128,13 @@ void MainWindow::loadStartupUrl() {
   }
   sessionRestoreTried = true;
 
-  const QUrl url = omnibox->resolve(optStartupUrl);
+  QUrl url = omnibox->resolve(optStartupUrl);
+  if (url.isEmpty()) {
+    qWarning() << "startup URL is empty or unresolvable:" << optStartupUrl;
+    url = omnibox->resolve(QStringLiteral("https://duckduckgo.com/"));
+  }
+  if (url.isEmpty())
+    return; // nothing to load, dont mark as done so a later event retries
   // only hosts that get list derived scriptlets care
   if (!adblockSettled &&
       adblockCfg.scriptletHosts.contains(url.host().toLower()))
