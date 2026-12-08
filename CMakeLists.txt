@@ -37,6 +37,8 @@ set(PROJECT_SOURCES
 	filechooser.hh
 	idleinhibitor.cc
 	idleinhibitor.hh
+	vtguard.cc
+	vtguard.hh
 )
 
 add_executable(fbbrowser

@@ -46,6 +46,7 @@ stdenv.mkDerivation {
     $CC -O3 -Wall -o fbbrowser-vt-reset ${./vtreset.c}
     $CC -O3 -Wall -shared -fPIC -o libfbbrowser-pointer.so ${./pointerspeed.c}
     $CC -O3 -Wall -pthread -shared -fPIC -o libfbbrowser-scroll.so ${./scrolling.c}
+    $CC -O3 -Wall -shared -fPIC -o libfbbrowser-vtswitch.so ${./vtswitch.c}
   '';
 
   installPhase = ''
@@ -55,6 +56,7 @@ stdenv.mkDerivation {
     install -Dm755 fbbrowser-vt-reset $out/bin/fbbrowser-vt-reset
     install -Dm755 libfbbrowser-pointer.so $out/lib/fbbrowser/libfbbrowser-pointer.so
     install -Dm755 libfbbrowser-scroll.so  $out/lib/fbbrowser/libfbbrowser-scroll.so
+    install -Dm755 libfbbrowser-vtswitch.so $out/lib/fbbrowser/libfbbrowser-vtswitch.so
 
     install -Dm755 ${./unpack-crx.sh} $out/libexec/fbbrowser/unpack-crx
 
@@ -78,6 +80,7 @@ stdenv.mkDerivation {
       --subst-var-by pointerShim   $out/lib/fbbrowser/libfbbrowser-pointer.so \
       --subst-var-by scrollShim    $out/lib/fbbrowser/libfbbrowser-scroll.so \
       --subst-var-by defaultBackend ${defaultBackend} \
+      --subst-var-by vtShim        $out/lib/fbbrowser/libfbbrowser-vtswitch.so \
       --subst-var-by pointerSpeedDefault "${if pointerSpeed != null then toString pointerSpeed else ""}"
 
     runHook postInstall

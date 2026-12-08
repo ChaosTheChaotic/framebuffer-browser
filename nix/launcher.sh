@@ -9,6 +9,8 @@ pointer_shim='@pointerShim@'
 scroll_shim='@scrollShim@'
 unpack_crx='@unpackCrx@'
 backend="${FBBROWSER_BACKEND:-@defaultBackend@}"
+scroll_shim='@scrollShim@'
+vt_shim='@vtShim@'
 dry_run=0
 debug=0
 action=run
@@ -558,6 +560,9 @@ if [ "$vt_owner" = 1 ]; then
 	if [ -n "${FBBROWSER_POINTER_SPEED:-}" ]; then
 		# pointerspeed.so must come first so scrollfix sees raw ABS deltas.
 		preload="$pointer_shim:$scroll_shim"
+	fi
+	if [ "${FBBROWSER_VT_SWITCH:-1}" != 0 ]; then
+		preload="$preload:$vt_shim"
 	fi
 fi
 

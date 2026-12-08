@@ -1,6 +1,7 @@
 #include "displayscale.hh"
 #include "idleinhibitor.hh"
 #include "mainwindow.hh"
+#include "vtguard.hh"
 #include <QByteArray>
 #include <QDebug>
 #include <QFile>
@@ -139,6 +140,8 @@ int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
   app.setApplicationName(QStringLiteral("framebuffer-browser"));
   app.setOrganizationDomain(QStringLiteral("framebuffer-browser"));
+
+  VtGuard vtGuard;
 
   IdleInhibitor idleInhibitor;
 
