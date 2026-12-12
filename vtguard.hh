@@ -45,8 +45,8 @@ private:
   void enter();
   void releaseGrabs();
   void restoreGrabs();
-  void dropMaster();
-  void takeMaster();
+  int dropMaster();
+  bool takeMaster(bool quiet);
   void settleInput();
 
   int ownVt_ = 0;     // VT we were started on, 0 = not a kernel VT

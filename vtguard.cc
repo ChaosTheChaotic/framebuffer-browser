@@ -210,6 +210,13 @@ int VtGuard::activeVt() const {
 void VtGuard::check() {
   if (away_)
     releaseGrabs(); // picks up devices that appeared while we were away
+  else if (!masters_.isEmpty() && takeMaster(true)) {
+    // The master was not free when we came back. Qt's page flips failed
+    // until now, so ask for a new frame
+    qInfo("VT guard: DRM master regained late, repainting");
+    for (QWidget *w : QApplication::topLevelWidgets())
+      w->update();
+  }
   if (processMode_)
     return; // the kernel tells us through signals
   const int active = activeVt();
@@ -230,20 +237,30 @@ void VtGuard::leave() {
   // Hiding the last window must not end the application
   quitOnLastClosed_ = QGuiApplication::quitOnLastWindowClosed();
   QGuiApplication::setQuitOnLastWindowClosed(false);
-  hidden_.clear();
+  // Keep what an earlier leave() already hid: clearing the list here made a
+  // second leave() forget every window, and nothing was shown on return.
+  // hide() runs the event loop, so a widget can be deleted under us: QPointer
+  QList<QPointer<QWidget>> now;
   for (QWidget *w : QApplication::topLevelWidgets())
-    if (w->isVisible()) {
-      hidden_.append(w);
+    now.append(w);
+  for (const QPointer<QWidget> &w : std::as_const(now))
+    if (w && w->isVisible()) {
+      if (!hidden_.contains(w))
+        hidden_.append(w);
       w->hide();
     }
 
-  dropMaster();
+  const int masters = dropMaster();
+  const int before = released_.size();
   releaseGrabs();
-  qInfo("VT guard: VT %d left the screen, display and input released", ownVt_);
+  qInfo("VT guard: VT %d left the screen (%d DRM master(s), %d evdev grab(s) "
+        "given up, %lld window(s) hidden)",
+        ownVt_, masters, int(released_.size() - before),
+        (long long)hidden_.size());
 }
 
 void VtGuard::enter() {
-  takeMaster(); // before anything draws
+  takeMaster(false); // before anything draws, check() retries if it fails
   QGuiApplication::setQuitOnLastWindowClosed(quitOnLastClosed_);
   for (const QPointer<QWidget> &w : std::as_const(hidden_))
     if (w) {
@@ -302,19 +319,33 @@ void VtGuard::restoreGrabs() {
 
 // Only the master of a card can drop it, and only a card that was dropped can
 // be taken back, so this touches exactly what Qt holds
-void VtGuard::dropMaster() {
+int VtGuard::dropMaster() {
+  int n = 0;
   for (const int fd : fdsPointingTo("/dev/dri/card"))
-    if (::ioctl(fd, kDrmDropMaster, 0) == 0)
+    if (::ioctl(fd, kDrmDropMaster, 0) == 0) {
       masters_.insert(fd);
+      ++n;
+    }
+  return n;
 }
 
-void VtGuard::takeMaster() {
+// True when nothing is left to take back. A failed fd stays in masters_ so
+// check() can try again; only the first attempt is logged
+bool VtGuard::takeMaster(bool quiet) {
   const QList<int> live = fdsPointingTo("/dev/dri/card");
-  for (const int fd : std::as_const(masters_))
-    if (live.contains(fd) && ::ioctl(fd, kDrmSetMaster, 0) != 0)
-      qWarning("VT guard: cannot take DRM master back: %s",
-               std::strerror(errno));
-  masters_.clear();
+  QSet<int> failed;
+  for (const int fd : std::as_const(masters_)) {
+    if (!live.contains(fd))
+      continue; // closed meanwhile
+    if (::ioctl(fd, kDrmSetMaster, 0) != 0) {
+      if (!quiet)
+        qWarning("VT guard: cannot take DRM master back on fd %d: %s", fd,
+                 std::strerror(errno));
+      failed.insert(fd);
+    }
+  }
+  masters_ = failed;
+  return failed.isEmpty();
 }
 
 bool VtGuard::eventFilter(QObject *, QEvent *event) {

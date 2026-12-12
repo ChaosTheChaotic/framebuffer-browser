@@ -65,6 +65,20 @@ struct dev_state {
   int synth_active;
   int name_claim_checked;
   char name[NAME_LEN];
+
+  // Physical buttons currently down (bit0 left, bit1 right, bit2 middle).
+  // While one is down, 1-finger motion stays inside a small dead zone around
+  // the press point, so a clickpad that rolls under the finger is a click,
+  // not the start of a drag.
+  int btn_mask;
+  int dz_active, press_x, press_y;
+  int dz_x, dz_y; // dead zone half size in device units, 0 = off
+
+  // Events of a frame whose SYN_REPORT has not been read yet. A read() can end
+  // in the middle of a frame; those events must survive until the next read,
+  // otherwise a button release can be lost and the button stays "down".
+  struct input_event pend[FRAME_BUF];
+  size_t pend_n;
 };
 
 static struct dev_state g_devs[MAX_DEVS];
@@ -77,6 +91,7 @@ static int g_claim = 1;    // lazy name-claiming dedupe
 static int g_force_fd = 0; // if >0, only that fd is active
 static double g_threshold = 20.0;
 static double g_threshold_frac = 0.01;
+static double g_deadzone_mm = 2.0; // FBBROWSER_CLICK_DEADZONE_MM, 0 = off
 
 struct name_claim {
   char name[NAME_LEN];
@@ -173,6 +188,13 @@ __attribute__((constructor)) static void scroll_init(void) {
       g_threshold_frac = 0;
     }
   }
+  const char *dzs = getenv("FBBROWSER_CLICK_DEADZONE_MM");
+  if (dzs && *dzs) {
+    char *e;
+    double v = strtod(dzs, &e);
+    if (*e == 0 && v >= 0)
+      g_deadzone_mm = v;
+  }
   const char *nat = getenv("FBBROWSER_SCROLL_NATURAL");
   if (nat && strcmp(nat, "0") == 0)
     g_natural = 0;
@@ -262,6 +284,22 @@ static void init_dev(struct dev_state *ds, int fd) {
     ds->threshold = g_threshold;
   if (ds->threshold < 1.0)
     ds->threshold = 1.0;
+
+  if (g_deadzone_mm > 0 && has_mt_pos) {
+    struct input_absinfo xa, ya;
+    int okx = raw_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &xa) >= 0 &&
+              xa.maximum > xa.minimum;
+    int oky = raw_ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ya) >= 0 &&
+              ya.maximum > ya.minimum;
+    if (okx)
+      ds->dz_x = xa.resolution > 0
+                     ? (int)(g_deadzone_mm * xa.resolution + 0.5)
+                     : (int)((xa.maximum - xa.minimum) * 0.015);
+    if (oky)
+      ds->dz_y = ya.resolution > 0
+                     ? (int)(g_deadzone_mm * ya.resolution + 0.5)
+                     : (int)((ya.maximum - ya.minimum) * 0.015);
+  }
 
   ds->has_mt = has_mt_pos;
   ds->has_legacy = has_btn_finger && has_btn_double;
@@ -465,8 +503,8 @@ static ssize_t process(int fd, void *buf, size_t got_bytes, size_t max_bytes) {
 
   struct input_event out[MAX_EVENTS];
   size_t out_n = 0;
-  struct input_event frame[FRAME_BUF];
-  size_t frame_n = 0;
+  struct input_event *frame = ds->pend; // continues a frame cut by the last read
+  size_t frame_n = ds->pend_n;
 
   for (size_t i = 0; i < n && i < MAX_EVENTS; i++) {
     update_state(ds, &ev[i]);
@@ -514,6 +552,26 @@ static ssize_t process(int fd, void *buf, size_t got_bytes, size_t max_bytes) {
         }
       }
 
+      // Track the physical buttons of this frame for the click dead zone
+      for (size_t j = 0; j < frame_n; j++) {
+        if (frame[j].type != EV_KEY || frame[j].code < BTN_LEFT ||
+            frame[j].code > BTN_MIDDLE)
+          continue;
+        int bit = 1 << (frame[j].code - BTN_LEFT);
+        if (frame[j].value) {
+          if (!ds->btn_mask) {
+            ds->dz_active = 1;
+            ds->press_x = x;
+            ds->press_y = y;
+          }
+          ds->btn_mask |= bit;
+        } else {
+          ds->btn_mask &= ~bit;
+          if (!ds->btn_mask)
+            ds->dz_active = 0;
+        }
+      }
+
       // Emit unstripped, not dropped actual events from frame
       for (size_t j = 0; j < frame_n; j++) {
         if (should_strip_out(ds, &frame[j]))
@@ -535,6 +593,15 @@ static ssize_t process(int fd, void *buf, size_t got_bytes, size_t max_bytes) {
             log_msg("fd %d: 1F implausible jump dx=%d dy=%d, dropped", ds->fd,
                     dx, dy);
           dx = dy = 0;
+        }
+
+        if ((dx || dy) && ds->dz_active && (ds->dz_x || ds->dz_y)) {
+          if (abs(x - ds->press_x) <= ds->dz_x &&
+              abs(y - ds->press_y) <= ds->dz_y) {
+            dx = dy = 0; // still a click
+          } else {
+            ds->dz_active = 0; // a real drag: normal motion from here on
+          }
         }
 
         if (dx || dy) {
@@ -603,6 +670,17 @@ static ssize_t process(int fd, void *buf, size_t got_bytes, size_t max_bytes) {
       else if (out_n < max_n && out_n < MAX_EVENTS)
         out[out_n++] = ev[i];
     }
+  }
+
+  ds->pend_n = frame_n;
+
+  // Everything is held back for the next read: answer with an empty frame,
+  // read() returning 0 would look like EOF to the caller
+  if (out_n == 0 && max_n >= 1) {
+    out[0] = (struct input_event){.time = ev[n - 1].time,
+                                  .type = EV_SYN,
+                                  .code = SYN_REPORT};
+    out_n = 1;
   }
 
   memcpy(ev, out, out_n * sizeof(struct input_event));
@@ -678,6 +756,39 @@ int ioctl(int fd, unsigned long req, ...) {
   }
 
   return real_ioctl(fd, req, arg);
+}
+
+// fd numbers are reused. Without this a new device that happens to get the
+// number of an old one inherits its slots, its "duplicate" verdict and its
+// name claim, and the table (MAX_DEVS) slowly fills up until nothing is
+// filtered any more.
+static void forget_fd(int fd) {
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < MAX_DEVS; i++)
+    if (g_devs[i].used && g_devs[i].fd == fd)
+      memset(&g_devs[i], 0, sizeof g_devs[i]);
+  for (int i = 0; i < g_claim_count; i++)
+    if (g_claims[i].fd == fd) {
+      g_claims[i] = g_claims[--g_claim_count];
+      break;
+    }
+  pthread_mutex_unlock(&g_lock);
+}
+
+typedef int (*close_fn)(int);
+static close_fn real_close;
+
+int close(int fd) {
+  if (!real_close) {
+    real_close = (close_fn)dlsym(RTLD_NEXT, "close");
+    if (!real_close) {
+      errno = ENOSYS;
+      return -1;
+    }
+  }
+  if (fd >= 0 && !g_disabled)
+    forget_fd(fd);
+  return real_close(fd);
 }
 
 typedef ssize_t (*read_fn)(int, void *, size_t);
