@@ -123,6 +123,15 @@ File chooser (keys in config.json):
   chooserFont      ""           terminal font family; empty = system monospace
   chooserFontSize  13           terminal font size in points
 
+Vim keys (keys in config.json):
+  vimKeys          true/false   vimium-style keys on web pages (default true)
+  vimKeysDisabledHosts ["host"]
+                                pages where the vim keys stay off; a host also
+                                covers its subdomains. They also stand down by
+                                themselves in fullscreen, under pointer lock and
+                                while a canvas has focus. Alt+V switches them
+                                off / on for the current page (for games)
+
 Environment:
   FBBROWSER_BACKEND          Default for --backend
   FBBROWSER_CONFIG_DIR       Directory holding config.json

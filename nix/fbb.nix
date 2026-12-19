@@ -62,7 +62,6 @@ stdenv.mkDerivation {
 
     install -Dm755 ${./chooser-session.sh} $out/libexec/fbbrowser/chooser/session
     install -Dm755 ${./yield.sh}           $out/libexec/fbbrowser/chooser/yield
-    ln -s $out/libexec/fbbrowser/chooser/yield $out/bin/yield
 
     install -Dm755 ${./launcher.sh} $out/bin/fbbrowser
     substituteInPlace $out/bin/fbbrowser \

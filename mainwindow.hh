@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QCloseEvent>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QHash>
 #include <QLabel>
 #include <QLineEdit>
@@ -48,6 +49,8 @@ class MainWindow : public QMainWindow {
   int optChooserFontSize = 13;
   QString optDownloadDir; // empty = the XDG download folder (~/Downloads)
   bool optSessionRestore = true;
+  bool optVimKeys = true;          // vimkeys.js on/off
+  QStringList optVimDisabledHosts; // hosts where vimkeys.js stays out of the way
   bool sessionRestoreTried = false;
 
 public:
@@ -112,7 +115,14 @@ private:
   void installVimKeys();
   void vimCommand(QWebEngineView *src, const QString &cmd);
   QString vimToken; // random per run, only known to the injected script
-  void fullScreenRequested(QWebEngineFullScreenRequest request);
+  // Fullscreen belongs to one tab (fullscreenView). The chrome (tab bar, url
+  // bar) is hidden for as long as that tab is fullscreen and comes back as
+  // soon as it stops being, whatever the reason: Esc, the page, a tab switch
+  void fullScreenRequested(QWebEngineView *view,
+                           QWebEngineFullScreenRequest request);
+  void leaveFullscreen();  // ask the page to leave, and bring the chrome back
+  void restoreChrome();    // only the window side of leaving
+  QPointer<QWebEngineView> fullscreenView;
   void writeSettings();
   QSettings *appSettings;
   QStackedWidget *rootStack =
@@ -149,6 +159,7 @@ private:
 	QString sessionPath() const;
 
 protected:
+  bool eventFilter(QObject *obj, QEvent *ev) override;
   // void closeEvent(QCloseEvent *) override;
 };
 

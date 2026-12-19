@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontInfo>
 #include <QFontDatabase>
 #include <QKeySequence>
 #include <QPointer>
@@ -29,14 +30,65 @@ QString helperPath(const char *name) {
   return TermFileChooser::helperDir() + QLatin1Char('/') + QLatin1String(name);
 }
 
+// A terminal draws on a grid of cells measured from the font, so every glyph
+// has to advance by the same whole number of pixels. A proportional font, or
+// fractional advances (QT_SCALE_FACTOR makes those common; full hinting rounds
+// them), put the text off the grid: characters shift when the cursor moves and
+// box drawing does not meet.
 QFont terminalFont(const TermFileChooser::Options &o) {
   QFont f = o.fontFamily.isEmpty()
                 ? QFontDatabase::systemFont(QFontDatabase::FixedFont)
                 : QFont(o.fontFamily);
   f.setStyleHint(QFont::Monospace);
+  f.setFixedPitch(true);
+
+  if (!QFontInfo(f).fixedPitch()) {
+    // The requested or default family is not monospaced (the system fixed font
+    // is only a guess when no theme is loaded). Look for one that is.
+    static const char *const preferred[] = {
+        "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono",
+        "JetBrains Mono",   "Hack",            "Cousine"};
+    QString found;
+    const QStringList families = QFontDatabase::families();
+    for (const char *name : preferred)
+      if (families.contains(QLatin1String(name))) {
+        found = QLatin1String(name);
+        break;
+      }
+    if (found.isEmpty())
+      for (const QString &fam : families)
+        if (QFontDatabase::isFixedPitch(fam)) {
+          found = fam;
+          break;
+        }
+    if (found.isEmpty())
+      qWarning() << "File chooser: no monospaced font installed,"
+                 << "the terminal will look wrong";
+    else {
+      if (!o.fontFamily.isEmpty())
+        qWarning() << "File chooser: chooserFont" << o.fontFamily
+                   << "is not monospaced, using" << found;
+      f.setFamily(found);
+    }
+  }
+
+  f.setKerning(false);
+  f.setHintingPreference(QFont::PreferFullHinting);
+  f.setStyleStrategy(QFont::PreferAntialias);
   if (o.fontSize > 0)
     f.setPointSize(o.fontSize);
   return f;
+}
+
+bool localeIsUtf8() {
+  for (const char *var : {"LC_ALL", "LC_CTYPE", "LANG"}) {
+    const QString v = qEnvironmentVariable(var);
+    if (v.isEmpty())
+      continue; // the first one that is set decides
+    return v.contains(QLatin1String("utf-8"), Qt::CaseInsensitive) ||
+           v.contains(QLatin1String("utf8"), Qt::CaseInsensitive);
+  }
+  return false;
 }
 
 } // namespace
@@ -98,6 +150,17 @@ QStringList TermFileChooser::choose(const Request &req) {
       << QStringLiteral("YIELD_ACCEPT=") + req.accept.join(QStringLiteral(", "));
   if (!opts_.shell.isEmpty())
     env << QStringLiteral("FBB_CHOOSER_SHELL=") + opts_.shell;
+
+  // yield is only on PATH inside this shell, the package does not install it
+  // into the system profile
+  const QString path = qEnvironmentVariable("PATH");
+  env << QStringLiteral("PATH=") + helperDir() +
+             (path.isEmpty() ? QString() : QLatin1Char(':') + path);
+
+  // Line drawing characters arrive as UTF-8. Under a C/POSIX locale (typical
+  // on a bare VT login) TUIs fall back to ASCII or show raw escape junk.
+  if (!localeIsUtf8())
+    env << QStringLiteral("LC_CTYPE=C.UTF-8");
 
   auto *term = new QTermWidget(0, host_); // start the shell later
   term->setTerminalFont(terminalFont(opts_));

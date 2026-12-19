@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QNetworkProxy>
 #include <QPointer>
@@ -167,6 +168,8 @@ QString cleanedUserAgent(const QString &defaultUa) {
 } // namespace
 
 void MainWindow::installVimKeys() {
+  if (!optVimKeys)
+    return;
   QFile f(QStringLiteral(":/vimkeys/vimkeys.js"));
   if (!f.open(QIODevice::ReadOnly)) {
     qWarning() << "vimkeys: missing resource :/vimkeys/vimkeys.js";
@@ -174,6 +177,10 @@ void MainWindow::installVimKeys() {
   }
   QString src = QString::fromUtf8(f.readAll());
   src.replace(QStringLiteral("__FBB_TOKEN__"), vimToken);
+  src.replace(QStringLiteral("__FBB_DISABLED_HOSTS__"),
+              QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(
+                                                  optVimDisabledHosts))
+                                    .toJson(QJsonDocument::Compact)));
 
   QWebEngineScript s;
   s.setName(
@@ -249,23 +256,63 @@ void MainWindow::configureWebView(QWebEngineView *view) {
 //   qDebug() << " write settings:" << site;
 // }
 
-void MainWindow::fullScreenRequested(QWebEngineFullScreenRequest request) {
-  // A window-wide Escape shortcut would swallow Escape before the page (and
-  // vimkeys.js) sees it, so it is only live while a page is fullscreen.
-  if (auto it = bindings.find("exitFull"); it != bindings.end() && it->shortcut)
-    it->shortcut->setEnabled(request.toggleOn());
+void MainWindow::fullScreenRequested(QWebEngineView *view,
+                                     QWebEngineFullScreenRequest request) {
   if (request.toggleOn()) {
-    prevState = windowState();
+    if (view != currentWebView()) { // a background tab must not take the screen
+      request.reject();
+      return;
+    }
+    if (!fullscreenView) // keep the state from before the first request
+      prevState = windowState();
+    fullscreenView = view;
     tabBar->hide();
     urlBar->hide();
+    loadBar->hide();
     this->showFullScreen();
-  } else {
-    tabBar->show();
-    urlBar->show();
-    this->setWindowState(prevState);
+    updateDownloadBar(); // hidden while fullscreen, like the url bar
+  } else if (fullscreenView && fullscreenView == view) {
+    restoreChrome();
   }
-  updateDownloadBar(); // hidden while fullscreen, like the url bar
   request.accept();
+}
+
+// The window half of leaving fullscreen. Safe to call twice.
+void MainWindow::restoreChrome() {
+  fullscreenView.clear();
+  tabBar->show();
+  urlBar->show();
+  this->setWindowState(prevState);
+  updateLoadIndicator();
+  updateDownloadBar();
+}
+
+// Esc, tab switches and closing the tab all end up here. The chrome is
+// restored first so that it comes back even if the page ignores the request.
+void MainWindow::leaveFullscreen() {
+  QPointer<QWebEngineView> v = fullscreenView;
+  if (!v)
+    return;
+  restoreChrome();
+  v->page()->triggerAction(QWebEnginePage::ExitFullScreen);
+}
+
+// Esc while a tab is fullscreen. This is an application wide filter instead of
+// a QShortcut because a QShortcut can lose to the focused web view, which gets
+// to accept the ShortcutOverride first. A filter sees the key before it does.
+bool MainWindow::eventFilter(QObject *obj, QEvent *ev) {
+  if (fullscreenView && rootStack && rootStack->currentIndex() == 0 &&
+      (ev->type() == QEvent::ShortcutOverride ||
+       ev->type() == QEvent::KeyPress)) {
+    auto *ke = static_cast<QKeyEvent *>(ev);
+    if (ke->key() == Qt::Key_Escape && ke->modifiers() == Qt::NoModifier) {
+      if (ev->type() == QEvent::KeyPress)
+        leaveFullscreen();
+      ev->accept();
+      return true;
+    }
+  }
+  return QMainWindow::eventFilter(obj, ev);
 }
 
 void MainWindow::installShortcuts() {
@@ -278,7 +325,6 @@ void MainWindow::installShortcuts() {
        &MainWindow::slotShortcutCloseCurrentTab},
       {"focusUrl", Qt::CTRL | Qt::Key_L, &MainWindow::slotShortcutFocusUrl},
       {"reload", Qt::CTRL | Qt::Key_R, &MainWindow::slotShortcutReload},
-      {"exitFull", Qt::Key_Escape, &MainWindow::slotShortcutExitFullscreen},
   };
 
   for (const auto &def : kShortcutTable) {
@@ -290,7 +336,6 @@ void MainWindow::installShortcuts() {
     connect(b.shortcut, &QShortcut::activated, this, b.slot);
     seqToName.insert(b.seq, name);
   }
-  bindings["exitFull"].shortcut->setEnabled(false); // see fullScreenRequested
 }
 
 // Rebind a named action at runtime
@@ -361,6 +406,8 @@ void MainWindow::slotShortcutCloseTab(int idx) {
   QWidget *widget = stackedWidget->widget(idx);
   if (!widget)
     return;
+  if (fullscreenView && fullscreenView.data() == widget)
+    restoreChrome(); // the tab that owned the screen is going away
   stackedWidget->removeWidget(widget);
   tabBar->removeTab(idx);
   stackedWidget->setCurrentIndex(tabBar->currentIndex());
@@ -379,10 +426,7 @@ void MainWindow::slotShortcutReload() {
     view->reload();
 }
 
-void MainWindow::slotShortcutExitFullscreen() {
-  if (QWebEngineView *view = currentWebView())
-    view->page()->triggerAction(QWebEnginePage::ExitFullScreen);
-}
+void MainWindow::slotShortcutExitFullscreen() { leaveFullscreen(); }
 
 QWebEngineView *MainWindow::currentWebView() const {
   return qobject_cast<QWebEngineView *>(stackedWidget->currentWidget());
@@ -424,7 +468,6 @@ QStringList MainWindow::chooseFilesInTerminal(int mode,
   req.accept = accept;
 
   // The window-wide shortcuts would take keys the shell needs
-  // Same idea as the Escape shortcut in fullScreenRequested
   QList<std::pair<QPointer<QShortcut>, bool>> saved;
   for (const ShortcutBinding &b : std::as_const(bindings))
     if (b.shortcut) {
@@ -654,7 +697,9 @@ QWebEngineView *MainWindow::createTab(QWebEngineView *opener, bool activate) {
           [this, webView] { webView->setProperty("envGen", envGen); });
 
   connect(webView->page(), &QWebEnginePage::fullScreenRequested, this,
-          &MainWindow::fullScreenRequested);
+          [this, webView](QWebEngineFullScreenRequest r) {
+            fullScreenRequested(webView, std::move(r));
+          });
 
   QPointer<QWebEngineView> op(opener);
   connect(webView->page(), &QWebEnginePage::windowCloseRequested, this,
@@ -739,9 +784,22 @@ void MainWindow::refreshTabText(QWebEngineView *view) {
   const int idx = stackedWidget->indexOf(view);
   if (idx < 0)
     return;
-  QString t = view->title().left(20);
+  // A tab restored from the last session has not loaded yet, so it has no
+  // title of its own: use the one saved with the session, else its host
+  QString t = view->title();
+  if (!t.isEmpty()) {
+    view->setProperty("pendingTitle", QVariant()); // the real one has arrived
+  } else {
+    t = view->property("pendingTitle").toString();
+  }
+  if (t.isEmpty()) {
+    const QUrl pu = view->property("pendingUrl").toUrl();
+    if (pu.isValid() && !pu.isEmpty())
+      t = pu.host().isEmpty() ? pu.toString() : pu.host();
+  }
   if (t.isEmpty())
     t = QStringLiteral("New Tab");
+  t = t.left(20);
   if (view->property("loading").toBool())
     t.prepend(QStringLiteral("… "));
   tabBar->setTabText(idx, t);
@@ -903,6 +961,9 @@ MainWindow::MainWindow() : QMainWindow() {
   connect(tabBar, &QTabBar::currentChanged, this, [this](int i) {
     if (i >= 0 && i < stackedWidget->count())
       stackedWidget->setCurrentIndex(i);
+    // Fullscreen belongs to the tab that asked for it
+    if (fullscreenView && fullscreenView != currentWebView())
+      leaveFullscreen();
     if (QWebEngineView *view = currentWebView())
       urlBar->setText(view->url().toString());
     else
@@ -913,6 +974,7 @@ MainWindow::MainWindow() : QMainWindow() {
           &MainWindow::slotShortcutCloseTab);
 
   installShortcuts();
+  qApp->installEventFilter(this); // Esc out of fullscreen, see eventFilter
   vimToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
   installVimKeys();
 
@@ -1011,6 +1073,7 @@ void MainWindow::saveSession() {
     return;
 
   QJsonArray tabs;
+  QJsonArray titles; // parallel to tabs, shown for tabs that are not loaded yet
   int savedCurrent = 0;
   const int currentIdx = tabBar->currentIndex();
 
@@ -1033,6 +1096,10 @@ void MainWindow::saveSession() {
     if (i == currentIdx)
       savedCurrent = tabs.size();
     tabs.append(u.toString());
+    QString title = v->title();
+    if (title.isEmpty()) // never loaded this run: keep what was saved before
+      title = v->property("pendingTitle").toString();
+    titles.append(title);
   }
   if (savedCurrent >= tabs.size())
     savedCurrent = qMax(0, tabs.size() - 1);
@@ -1040,6 +1107,7 @@ void MainWindow::saveSession() {
   QJsonObject root;
   root.insert("currentIndex", savedCurrent);
   root.insert("tabs", tabs);
+  root.insert("titles", titles);
 
   QSaveFile f(path);
   if (f.open(QIODevice::WriteOnly)) {
@@ -1058,8 +1126,11 @@ bool MainWindow::restoreSession() {
   const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
 
   QStringList urls;
+  QStringList titles; // parallel to urls, "" for sessions saved without titles
   const QJsonArray tabArray = root.value(QStringLiteral("tabs")).toArray();
-  for (const QJsonValue &val : tabArray) {
+  const QJsonArray titleArray = root.value(QStringLiteral("titles")).toArray();
+  for (int ai = 0; ai < tabArray.size(); ++ai) {
+    const QJsonValue val = tabArray.at(ai);
     if (!val.isString())
       continue;
     const QString s = val.toString();
@@ -1071,6 +1142,7 @@ bool MainWindow::restoreSession() {
     if (u.toString() == QLatin1String("about:blank"))
       continue;
     urls << s;
+    titles << titleArray.at(ai).toString();
   }
   if (urls.isEmpty())
     return false;
@@ -1087,11 +1159,13 @@ bool MainWindow::restoreSession() {
     QWebEngineView *v = (i == 0) ? first : createTab(nullptr, false);
     const QUrl u(urls[i]);
     v->setProperty("envGen", envGen);
+    v->setProperty("pendingTitle", titles[i]);
     if (i == savedIdx) {
       v->load(u); // what the user is looking at: load now
     } else {
       v->setProperty("pendingUrl", u); // lazy, load on first activation
     }
+    refreshTabText(v);
   }
 
   if (savedIdx != 0)
@@ -1209,6 +1283,16 @@ void MainWindow::loadConfig() {
   readOpt(o, "chooserFontSize", optChooserFontSize);
   readOpt(o, "downloadDir", optDownloadDir); // default ~/Downloads
   readOpt(o, "sessionRestore", optSessionRestore);
+  readOpt(o, "vimKeys", optVimKeys);
+  readStringArray(
+      o, "vimKeysDisabledHosts", optVimDisabledHosts,
+      [](QString s) -> std::optional<QString> {
+        s = s.trimmed().toLower();
+        if (s.isEmpty())
+          return std::nullopt;
+        return std::optional<QString>(std::move(s));
+      },
+      "hostnames");
 
   if (auto it = o.constFind(QLatin1String("adblockTtlHours"));
       it != o.constEnd()) {

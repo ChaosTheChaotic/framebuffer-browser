@@ -14,16 +14,19 @@
   if (window.top !== window) return;
 
   const TOKEN = "__FBB_TOKEN__";
-  const DISABLED_HOSTS = []; // e.g. ["docs.google.com", "www.youtube.com"]
+  // From config.json "vimKeysDisabledHosts" (a JSON array filled in by C++)
+  const DISABLED_HOSTS = __FBB_DISABLED_HOSTS__;
   const HINT_CHARS = "sadfjklewcmpgh";
   const SCROLL_STEP = 70;
-  if (DISABLED_HOSTS.includes(location.hostname)) return;
+  const h = location.hostname;
+  if (DISABLED_HOSTS.some((d) => h === d || h.endsWith("." + d))) return;
 
   const send = (cmd) => console.log(TOKEN + cmd);
 
   let mode = "normal"; // normal | insert | hint | find
   let buf = ""; // pending multi-key sequence ("g", "y")
   let findQuery = "";
+  let enabled = true; // Alt+V
   const swallowed = new Set(); // e.code of keydowns we consumed (for keyup)
 
   // ---------- helpers -------------------------------------------------------
@@ -77,6 +80,18 @@
   }
   const vh = () => pickScroller().clientHeight || innerHeight;
 
+  // Keys that belong to the page, not to us: a switched-off page, a fullscreen
+  // page (video players, games) or one that grabbed the pointer, or a focused
+  // canvas/plugin. Without this, d scrolls and f starts hints inside a game.
+  function passThrough() {
+    if (!enabled) return true;
+    if (document.fullscreenElement || document.webkitFullscreenElement)
+      return true;
+    if (document.pointerLockElement) return true;
+    const a = deepActive();
+    return !!a && /^(CANVAS|EMBED|OBJECT)$/.test(a.tagName);
+  }
+
   // ---------- overlay UI (closed shadow root, immune to page CSS) ----------
   function makeOverlay(css) {
     const host = document.createElement("div");
@@ -91,6 +106,17 @@
   }
 
   // ---------- hints ---------------------------------------------------------
+  function flash(msg) {
+    const o = makeOverlay(
+      "div{position:fixed;right:12px;top:12px;padding:6px 10px;font:13px monospace;" +
+        "background:#1e1e1e;color:#ddd;border:1px solid #666;border-radius:6px}",
+    );
+    const d = document.createElement("div");
+    d.textContent = msg;
+    o.root.appendChild(d);
+    setTimeout(() => o.host.remove(), 1200);
+  }
+
   let hints = null; // { overlay, items:[{el,label,node}], typed, newTab }
 
   const CLICKABLE =
@@ -192,14 +218,26 @@
   }
 
   function hintKey(e) {
+    const k = e.key;
+    if (k === "Shift") return; // needed for capital hint letters
+    const isHintChar = k.length === 1 && HINT_CHARS.includes(k.toLowerCase());
+    // Anything else ends hint mode and goes to the page. Swallowing it would
+    // leave the page without those keys until Esc.
+    if (
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      (k !== "Escape" && k !== "Backspace" && !isHintChar)
+    ) {
+      exitHints();
+      return;
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
     swallowed.add(e.code);
-    if (e.key === "Escape") return exitHints();
-    if (e.key === "Backspace") hints.typed = hints.typed.slice(0, -1);
-    else if (e.key.length === 1 && HINT_CHARS.includes(e.key.toLowerCase()))
-      hints.typed += e.key.toLowerCase();
-    else return;
+    if (k === "Escape") return exitHints();
+    if (k === "Backspace") hints.typed = hints.typed.slice(0, -1);
+    else hints.typed += k.toLowerCase();
     const t = hints.typed;
     let last = null,
       count = 0;
@@ -264,7 +302,8 @@
       "J,gT / K,gt  prev / next tab              t / x new / close tab\n" +
       "o        focus URL bar                    p / P open clipboard (here / new tab)\n" +
       "yy       copy URL      / n N  find, next, prev      i  insert mode\n" +
-      "Esc      leave mode    ?  toggle this help";
+      "Esc      leave mode    ?  toggle this help\n" +
+      "Alt+V    turn all of these keys off / on for this page";
     helpUi.root.appendChild(pre);
   }
 
@@ -328,6 +367,32 @@
     "keydown",
     (e) => {
       if (!e.isTrusted) return;
+
+      // Alt+V: hand every key to the page (games), and back
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
+        consume(e);
+        enabled = !enabled;
+        if (!enabled) {
+          exitHints();
+          closeFind();
+          buf = "";
+        }
+        flash(enabled ? "vim keys on" : "vim keys off");
+        return;
+      }
+
+      // The browser also handles Esc itself; this covers the case where it
+      // does not get to
+      if (e.key === "Escape" && document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+        return;
+      }
+
+      if (mode !== "find" && passThrough()) {
+        if (mode === "hint") exitHints();
+        buf = "";
+        return;
+      }
 
       if (mode === "hint") return hintKey(e);
 
