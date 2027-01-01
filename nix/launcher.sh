@@ -567,13 +567,9 @@ case "$url" in ./*) url="file://$PWD/${url#./}" ;; esac
 
 preload=""
 if [ "$vt_owner" = 1 ]; then
-	# One library: VT switching, touchpad MT->REL + 2-finger scroll, and
-	# per-device-class pointer speed, in a fixed internal order.
-	# Legacy FBBROWSER_* / QT_QPA_EGLFS_DEBUG vars are honoured as aliases.
 	preload=$cursix_shim
-	if [ "${FBBROWSER_VT_SWITCH:-1}" = 0 ]; then
-		export RAW_CURSIX_VT="${RAW_CURSIX_VT:-0}"
-	fi
+	export CURSIX_VT="${CURSIX_VT:-${FBBROWSER_VT_SWITCH:-1}}"
+	export CURSIX_THREADS="${CURSIX_THREADS:-any}"
 fi
 
 cmd=("$real_bin")
