@@ -3,10 +3,19 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    cursix = {
+      url = "github:ChaosTheChaotic/cursix";
+      inputs.cursix.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs, ... }:
+    {
+      self,
+      nixpkgs,
+      cursix,
+      ...
+    }:
     let
       supportedSystems = [
         "x86_64-linux"
@@ -22,11 +31,19 @@
           adblock = pkgs.callPackage ./nix/adblock.nix { };
         in
         {
-          default = pkgs.callPackage ./nix/fbb.nix { fbbAdblock = adblock; };
+          default = pkgs.callPackage ./nix/fbb.nix {
+            fbbAdblock = adblock;
+            cursixSrc = cursix;
+          };
         }
       );
 
-      nixosModules.default = import ./nix/module.nix;
+      nixosModules.default =
+        { lib, ... }:
+        {
+          imports = [ ./nix/module.nix ];
+          programs.framebuffer-browser.cursixSource = lib.mkDefault cursix;
+        };
 
       devShells = forAllSystems (
         system:
@@ -56,6 +73,7 @@
 
             QT_PLUGIN_PATH = "${pkgs.qt6.qtbase}/lib/qt-6/plugins";
             FBBROWSER_CHOOSER_DIR = "${devChooser}";
+            FETCHCONTENT_SOURCE_DIR_CURSIX = "${cursix}";
             CPATH =
               with pkgs;
               lib.concatStringsSep ":" [

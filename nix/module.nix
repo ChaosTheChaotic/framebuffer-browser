@@ -104,11 +104,24 @@ in
       description = "The source files to which framebuffer-browser should be built from";
     };
 
+    cursixSource = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = ''
+        Source of cursix (the evdev shim the launcher preloads).
+        The flake sets this to its locked `cursix` input; update with
+        `nix flake update cursix`. `null` (plain non-flake import)
+        fetches the latest commit of the default branch at evaluation
+        time via builtins.fetchGit.
+      '';
+    };
+
     package = mkOption {
       type = types.package;
       default = pkgs.callPackage ./fbb.nix {
         pointerSpeed = cfg.pointerSpeed;
         fbbSrc = cfg.source;
+        cursixSrc = cfg.cursixSource;
         fbbAdblock = pkgs.callPackage ./adblock.nix { };
       };
       defaultText = literalExpression "pkgs.callPackage ./fbb.nix { }";
@@ -139,10 +152,11 @@ in
       default = null;
       example = -0.4;
       description = ''
-        libinput pointer speed from -1.0 (slowest) to 1.0 (fastest); null
-        leaves libinput's default. Qt has no setting for this, so a small
-        LD_PRELOAD shim applies it to the browser process only. Applies to
-        eglfs/linuxfb, not to `--backend wayland`.
+        Touchpad speed from -1.0 (slowest) to 1.0 (fastest); null leaves
+        it unchanged. Applied by the cursix LD_PRELOAD shim to the
+        browser process only, and only to touchpads — real mice stay at
+        their native speed (set RAW_CURSIX_MOUSE_SPEED via `env` for
+        those). Applies to eglfs/linuxfb, not `--backend wayland`.
       '';
     };
 

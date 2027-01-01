@@ -1,6 +1,40 @@
 {
   "nodes": {
+    "cursix": {
+      "inputs": {
+        "nixpkgs": "nixpkgs"
+      },
+      "locked": {
+        "lastModified": 1798774508,
+        "narHash": "sha256-ZFCnmFpqHdXb392Ixhcv+jRtVCjw3ZNgnMZn/W/oA4s=",
+        "owner": "ChaosTheChaotic",
+        "repo": "cursix",
+        "rev": "9cd60cfc6f6c4a8573150ee7127d5ac2a2558bb3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ChaosTheChaotic",
+        "repo": "cursix",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
+      "locked": {
+        "lastModified": 1798585937,
+        "narHash": "sha256-cFFBlN1oB3vUYCTO5xXnLITRXejvLt/Nu7qx63hJFRs=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0a961f2ba865a8881a7689536f72d7a37a9b0c9b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
       "locked": {
         "lastModified": 1797460341,
         "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
@@ -18,7 +52,8 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "cursix": "cursix",
+        "nixpkgs": "nixpkgs_2"
       }
     }
   },

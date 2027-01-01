@@ -1,6 +1,30 @@
 cmake_minimum_required(VERSION 3.29)
 project(fbbrowser LANGUAGES CXX)
 
+include(FetchContent)
+
+set(FBB_CURSIX_TAG "main" CACHE STRING
+    "cursix branch/tag/commit to fetch (non-Nix builds)")
+
+# Honour the dev shell environment, but -D on the command line still wins
+if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_CURSIX
+   AND DEFINED ENV{FETCHCONTENT_SOURCE_DIR_CURSIX})
+  set(FETCHCONTENT_SOURCE_DIR_CURSIX "$ENV{FETCHCONTENT_SOURCE_DIR_CURSIX}")
+endif()
+
+FetchContent_Declare(cursix
+  GIT_REPOSITORY https://github.com/ChaosTheChaotic/cursix.git
+  GIT_TAG        "${FBB_CURSIX_TAG}"
+  GIT_SHALLOW    TRUE
+  EXCLUDE_FROM_ALL
+  SYSTEM
+)
+# Embed only the preload library: no cursix tests, no static lib, no install
+# rules of its own. Normal variables: nested option() honours them (CMP0077).
+set(BUILD_TESTING OFF)
+set(BUILD_STATIC OFF)
+FetchContent_MakeAvailable(cursix)
+
 if(NOT CMAKE_BUILD_TYPE)
 	set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -44,6 +68,16 @@ set(PROJECT_SOURCES
 add_executable(fbbrowser
 	${PROJECT_SOURCES}
 )
+
+# The $<TARGET_FILE:cursix> reference creates a target-level dependency,
+# so the shim is built even though EXCLUDE_FROM_ALL removed it from `all`.
+add_custom_command(TARGET fbbrowser POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:cursix>
+          $<TARGET_FILE_DIR:fbbrowser>/libcursix.so)
+
+install(TARGETS fbbrowser RUNTIME DESTINATION libexec/fbbrowser)
+install(FILES $<TARGET_FILE:cursix> DESTINATION lib/fbbrowser)
 
 target_link_libraries(fbbrowser PRIVATE
 	Qt6::Core

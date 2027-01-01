@@ -12,6 +12,8 @@
   defaultBackend ? "auto",
   pointerSpeed ? null,
   fbbSrc ? null,
+  cursixSrc ? null,
+  cursixRef ? "main",
 }:
 
 assert lib.assertOneOf "defaultBackend" defaultBackend [
@@ -21,6 +23,16 @@ assert lib.assertOneOf "defaultBackend" defaultBackend [
   "wayland"
 ];
 
+let
+  cursix =
+    if cursixSrc != null then
+      cursixSrc
+    else
+      fetchGit {
+        url = "https://github.com/ChaosTheChaotic/cursix.git";
+        ref = cursixRef;
+      };
+in
 stdenv.mkDerivation {
   pname = "framebuffer-browser";
   version = "0-unstable";
@@ -42,11 +54,13 @@ stdenv.mkDerivation {
       lxqt.qtermwidget
     ];
 
+  cmakeFlags = [
+    "-DFETCHCONTENT_SOURCE_DIR_CURSIX=${cursix}"
+    "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
+  ];
+
   postBuild = ''
     $CC -O3 -Wall -o fbbrowser-vt-reset ${./vtreset.c}
-    $CC -O3 -Wall -shared -fPIC -o libfbbrowser-pointer.so ${./pointerspeed.c}
-    $CC -O3 -Wall -pthread -shared -fPIC -o libfbbrowser-scroll.so ${./scrolling.c}
-    $CC -O3 -Wall -shared -fPIC -o libfbbrowser-vtswitch.so ${./vtswitch.c}
   '';
 
   installPhase = ''
@@ -54,9 +68,8 @@ stdenv.mkDerivation {
 
     install -Dm755 fbbrowser          $out/libexec/fbbrowser/fbbrowser
     install -Dm755 fbbrowser-vt-reset $out/bin/fbbrowser-vt-reset
-    install -Dm755 libfbbrowser-pointer.so $out/lib/fbbrowser/libfbbrowser-pointer.so
-    install -Dm755 libfbbrowser-scroll.so  $out/lib/fbbrowser/libfbbrowser-scroll.so
-    install -Dm755 libfbbrowser-vtswitch.so $out/lib/fbbrowser/libfbbrowser-vtswitch.so
+    # Copied next to the binary by the POST_BUILD step in CMakeLists.txt
+    install -Dm755 libcursix.so   $out/lib/fbbrowser/libcursix.so
 
     install -Dm755 ${./unpack-crx.sh} $out/libexec/fbbrowser/unpack-crx
 
@@ -76,17 +89,17 @@ stdenv.mkDerivation {
       --subst-var-by unwrapped     $out/libexec/fbbrowser/fbbrowser \
       --subst-var-by vtReset       $out/bin/fbbrowser-vt-reset \
       --subst-var-by unpackCrx     $out/libexec/fbbrowser/unpack-crx \
-      --subst-var-by pointerShim   $out/lib/fbbrowser/libfbbrowser-pointer.so \
-      --subst-var-by scrollShim    $out/lib/fbbrowser/libfbbrowser-scroll.so \
+      --subst-var-by cursixShim    $out/lib/fbbrowser/libcursix.so \
       --subst-var-by defaultBackend ${defaultBackend} \
-      --subst-var-by vtShim        $out/lib/fbbrowser/libfbbrowser-vtswitch.so \
       --subst-var-by pointerSpeedDefault "${if pointerSpeed != null then toString pointerSpeed else ""}"
 
     runHook postInstall
   '';
 
   dontWrapQtApps = true;
-  postFixup = "wrapQtApp $out/libexec/fbbrowser/fbbrowser ";
+  postFixup = "wrapQtApp $out/libexec/fbbrowser/fbbrowser";
+
+  passthru = { inherit cursix; };
 
   meta = {
     description = "Minimal QtWebEngine (Qt6) web browser for the Linux framebuffer / KMS, no X11 or Wayland needed";

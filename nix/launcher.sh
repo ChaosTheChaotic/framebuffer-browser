@@ -5,12 +5,9 @@ export PATH="@path@${PATH:+:$PATH}"
 
 real_bin='@unwrapped@'
 vt_reset='@vtReset@'
-pointer_shim='@pointerShim@'
-scroll_shim='@scrollShim@'
+cursix_shim='@cursixShim@'
 unpack_crx='@unpackCrx@'
 backend="${FBBROWSER_BACKEND:-@defaultBackend@}"
-scroll_shim='@scrollShim@'
-vt_shim='@vtShim@'
 dry_run=0
 debug=0
 action=run
@@ -163,9 +160,14 @@ Environment:
   FBBROWSER_SCALE            UI scale factor, "auto" or a number; wins over
                              "scale" in config.json. QT_SCALE_FACTOR, if set,
                              wins over both
-  FBBROWSER_POINTER_SPEED    Pointer speed, -1.0 .. 1.0 (0 = unchanged). Scales
-                             evdev motion in an LD_PRELOAD shim; applies to
-                             eglfs and linuxfb only
+	FBBROWSER_POINTER_SPEED    Touchpad speed, -1.0 .. 1.0 (0 = unchanged).
+	                           Applied by cursix; real mice are untouched
+	                           (use RAW_CURSIX_MOUSE_SPEED for those). Applies
+	                           to eglfs/linuxfb only. All RAW_CURSIX_* variables
+	                           are honoured; FBBROWSER_SCROLL_* still work as
+	                           aliases. Under Qt's libinput mode the touchpad
+	                           reshaping stands down (libinput already does it);
+	                           set any FBBROWSER_*_DEV to use plain evdev.
 
   FBBROWSER_SCROLL_MODE      auto (default) | synth | off
                              auto   – filter 1-finger trackpad scroll and keep
@@ -565,13 +567,12 @@ case "$url" in ./*) url="file://$PWD/${url#./}" ;; esac
 
 preload=""
 if [ "$vt_owner" = 1 ]; then
-	preload=$scroll_shim
-	if [ -n "${FBBROWSER_POINTER_SPEED:-}" ]; then
-		# pointerspeed.so must come first so scrollfix sees raw ABS deltas.
-		preload="$pointer_shim:$scroll_shim"
-	fi
-	if [ "${FBBROWSER_VT_SWITCH:-1}" != 0 ]; then
-		preload="$preload:$vt_shim"
+	# One library: VT switching, touchpad MT->REL + 2-finger scroll, and
+	# per-device-class pointer speed, in a fixed internal order.
+	# Legacy FBBROWSER_* / QT_QPA_EGLFS_DEBUG vars are honoured as aliases.
+	preload=$cursix_shim
+	if [ "${FBBROWSER_VT_SWITCH:-1}" = 0 ]; then
+		export RAW_CURSIX_VT="${RAW_CURSIX_VT:-0}"
 	fi
 fi
 
